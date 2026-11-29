@@ -18,6 +18,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { TierCard } from './tier-card';
 import { GuestUtilitiesCard } from './guest-utilities-card';
 import { tierLabel } from './tier';
+import { shownGuestName } from './guest-name';
 import { TierChip, TierName } from './tier-chip';
 import { StayingSection } from './staying-section';
 import { FollowUpForm } from './follow-up-form';
@@ -207,7 +208,7 @@ export default function GuestDetailPage() {
         {({ guest: g, details: d, detailsError }) => {
           const src = { guest: g, details: d };
           const counts = groupCounts(src);
-          const shownName = d?.display_name ?? g.name;
+          const shownName = shownGuestName(g.name, d?.display_name);
           const phone = fieldValue(src, PHONE.key) || g.phone || '';
           const stays = g.total_stays ?? 0;
           const openFollowUps = tasks.data?.rows.filter((t) => t.status !== 'done' && t.status !== 'cancelled').length ?? 0;
@@ -217,7 +218,7 @@ export default function GuestDetailPage() {
                 <div className="flex flex-col items-center gap-2 text-center">
                   <GuestIdPanel guestId={id} guestName={g.name} details={d} />
                   <h1 className="text-[1.75rem] leading-tight font-semibold"><TierName tier={g.tier} stays={stays}>{shownName}</TierName></h1>
-                  {d?.display_name && d.display_name !== g.name && <p className="text-[0.9375rem] text-muted-foreground">{g.name}</p>}
+                  {shownName !== g.name && <p className="text-[0.9375rem] text-muted-foreground">{g.name}</p>}
                   <p className="text-[0.9375rem] text-muted-foreground">{g.source} · last stay {formatDate(g.last_stay_date, 'long')}</p>
                   <div className="flex flex-wrap items-center justify-center gap-2">
                     <IdStatusBadge guestId={id} guestName={g.name} details={d} />
