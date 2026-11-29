@@ -78,8 +78,8 @@ it('leaving the page inside the Undo window still deletes, once', async () => {
 });
 
 const profile = (over = {}) => ({ guest_id: 'g1', display_name: null, stay_preferences: null, id_type: null, contact_number: null, tags: [], vip: false, vip_reason: null, contact_provenance: {}, updated_at: '', version: 3, id_on_file: false, ...over });
-function pageSetup() {
-  api.fetchGuest.mockResolvedValue({ guest: { id: 'g1', name: 'Demo Guest', phone: '0917 555 0100', email: null, source: 'airbnb', total_stays: 1, last_stay_date: '2026-10-01', tier: null, tier_manual: null, created_at: '', updated_at: '', first_stay_date: '2026-10-01', notes: null }, details: profile(), detailsError: null });
+function pageSetup({ name = 'Demo Guest', display_name = null as string | null } = {}) {
+  api.fetchGuest.mockResolvedValue({ guest: { id: 'g1', name, phone: '0917 555 0100', email: null, source: 'airbnb', total_stays: 1, last_stay_date: '2026-10-01', tier: null, tier_manual: null, created_at: '', updated_at: '', first_stay_date: '2026-10-01', notes: null }, details: profile({ display_name }), detailsError: null });
   api.fetchTimeline.mockResolvedValue({ events: [], financeVisible: true });
   api.fetchFollowUps.mockResolvedValue({ rows: [] });
   api.listGuestCompanions.mockResolvedValue([]);
@@ -108,6 +108,21 @@ it('inline Phone row: clearing a value the profile never had does not save', asy
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument());
   expect(api.saveProfile).not.toHaveBeenCalled();
   expect(toastError).not.toHaveBeenCalled();
+});
+
+// Owner rule 2026-11-29: the booking name is preferred when it is complete. All names here are invented.
+it.each([
+  ['a complete booking name beats a shorter profile name', 'Ben Cruz', 'Ben', 'Ben Cruz', null],
+  ['a complete booking name beats a different complete profile name', 'Ben Cruz', 'Benny Santos', 'Ben Cruz', null],
+  ['a partial booking name gives way to the profile name', 'Ben', 'Benjamin Cruz', 'Benjamin Cruz', 'Ben'],
+  ['a partial booking name stays when there is no profile name', 'Ben', null, 'Ben', null],
+  ['a blank profile name counts as empty', 'Ben', '  ', 'Ben', null],
+])('heading: %s', async (_label, name, display_name, heading, subtitle) => {
+  pageSetup({ name, display_name });
+  expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent(new RegExp(`^${heading}$`));
+  const under = screen.getByRole('heading', { level: 1 }).nextElementSibling!;
+  if (subtitle) expect(under).toHaveTextContent(new RegExp(`^${subtitle}$`));
+  else expect(under).toHaveTextContent(/^airbnb · last stay/);
 });
 
 it('lane U: the electricity and water card shows for owner and admin, not for other roles', async () => {
