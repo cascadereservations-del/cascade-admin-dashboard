@@ -15,6 +15,11 @@ export function todayManila(): IsoDate {
   return format(nowManila(), 'yyyy-MM-dd');
 }
 
+/** The Manila calendar date of a timestamp. */
+export function manilaDate(ts: string): IsoDate {
+  return format(new TZDate(new Date(ts), BUSINESS_TIMEZONE), 'yyyy-MM-dd');
+}
+
 export function parseIso(d: IsoDate): TZDate {
   const [y, m, day] = d.split('-').map(Number);
   return new TZDate(y ?? 1970, (m ?? 1) - 1, day ?? 1, BUSINESS_TIMEZONE);
@@ -46,6 +51,13 @@ export type Period = { start: IsoDate; endExclusive: IsoDate; label: string; key
 /** Default performance periods end at the last completed night (today, exclusive). */
 export function periodPreset(key: string, today: IsoDate = todayManila()): Period {
   const t = parseIso(today);
+  // On the first day of a month, quarter or year no night of it is over yet and
+  // the metric service refuses an empty period: show the one before instead.
+  if (t.getDate() === 1) {
+    if (key === 'mtd') return periodPreset('prev-month', today);
+    if (key === 'qtd' && t.getMonth() % 3 === 0) return periodPreset('prev-quarter', today);
+    if (key === 'ytd' && t.getMonth() === 0) return periodPreset('prev-year', today);
+  }
   switch (key) {
     case 'mtd':
       return { key, start: format(startOfMonth(t), 'yyyy-MM-dd'), endExclusive: today, label: t.getDate() > 1 ? `Month to date (${t.getDate() - 1} of ${getDaysInMonth(t)} nights elapsed)` : 'Month to date' };
@@ -81,15 +93,30 @@ export function periodPreset(key: string, today: IsoDate = todayManila()): Perio
   }
 }
 
-/** Equivalent elapsed period one month or one year earlier, same elapsed length (INS03). */
+/** First month of the twelve that end with the month of the last day before endExclusive. */
+export function twelveMonthsStart(endExclusive: IsoDate): IsoDate {
+  const last = parseIso(addIsoDays(endExclusive, -1));
+  return format(new TZDate(last.getFullYear(), last.getMonth() - 11, 1, BUSINESS_TIMEZONE), 'yyyy-MM-dd');
+}
+
+/**
+ * Equivalent elapsed period one month or one year earlier, same elapsed length (INS03).
+ * It never holds a night of the period itself: a whole month goes against the whole
+ * month before, a month so far stops where the period starts, and the last 30 or 90
+ * nights go against the 30 or 90 before them.
+ */
 export function comparablePeriod(p: Period, mode: 'month' | 'year'): Period {
   const s = parseIso(p.start);
   const len = nightsBetween(p.start, p.endExclusive);
   const prevStart = mode === 'month'
     ? new TZDate(s.getFullYear(), s.getMonth() - 1, s.getDate(), BUSINESS_TIMEZONE)
     : new TZDate(s.getFullYear() - 1, s.getMonth(), s.getDate(), BUSINESS_TIMEZONE);
-  const start = format(prevStart, 'yyyy-MM-dd');
-  return { key: `${p.key}-cmp-${mode}`, start, endExclusive: addIsoDays(start, len), label: `Same elapsed period, previous ${mode}` };
+  let start = format(prevStart, 'yyyy-MM-dd');
+  let end = addIsoDays(start, len);
+  if (mode === 'month' && /^last(30|90)/.test(p.key)) { start = addIsoDays(p.start, -len); end = p.start; }
+  else if (mode === 'month' && p.key.startsWith('prev-month')) end = p.start;
+  else if (end > p.start) end = p.start;
+  return { key: `${p.key}-cmp-${mode}`, start, endExclusive: end, label: `Same elapsed period, previous ${mode}` };
 }
 
 export function formatDate(d: IsoDate | null | undefined, style: 'short' | 'long' | 'weekday' = 'short'): string {

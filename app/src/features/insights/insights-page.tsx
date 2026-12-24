@@ -5,7 +5,7 @@ import { useQueries, useQuery } from '@tanstack/react-query';
 import { Bar, BarChart, CartesianGrid, ComposedChart, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useSession } from '@/auth/session';
 import { useUrlState } from '@/lib/url-state';
-import { addIsoDays, comparablePeriod, formatDate, nightsInPeriod, periodPreset, todayManila, type Period } from '@/lib/dates';
+import { addIsoDays, comparablePeriod, formatDate, nightsInPeriod, periodPreset, todayManila, twelveMonthsStart, type Period } from '@/lib/dates';
 import { fetchMonthlyTotals } from '@/features/finance/api';
 import { decimalToNumber, formatPHP } from '@/lib/money';
 import { PageHeader, Section } from '@/components/data/page-header';
@@ -102,30 +102,34 @@ function StatDelta({ label, value, deltaLabel, bad }: { label: string; value: st
   );
 }
 
-// Fixed operator check, independent of the period slicer above: this real
-// calendar month against the same month last year, plus a short plain-language
+// Fixed operator check, independent of the period slicer above: this month
+// through the last completed night against the same days last year (and last
+// month, in the list), never a part month against a whole one, plus a short plain-language
 // "what changed" list. The trend charts below stay slicer-driven; this answers
 // "are we up or down year over year" regardless of what the slicer is set to.
 function MonthSnapshot() {
   const s = useSession();
-  const thisMonth = todayManila().slice(0, 7);
-  const lastMonth = shiftMonthKey(thisMonth, -1);
-  const lastYear = shiftMonthKey(thisMonth, -12);
-  const tb = monthBounds(thisMonth);
-  const yb = monthBounds(lastYear);
-  const totalsQ = useQuery({ queryKey: ['month-snapshot-totals', s.propertyId, lastYear], queryFn: () => fetchMonthlyTotals(s.propertyId, yb.start, tb.endExclusive), staleTime: 300_000 });
+  const tb = periodPreset('mtd'); // on the 1st this is the whole month before
+  const mb = comparablePeriod(tb, 'month');
+  const yb = comparablePeriod(tb, 'year');
+  const thisMonth = tb.start.slice(0, 7);
+  const lastYear = yb.start.slice(0, 7);
+  const days = (p: { start: string; endExclusive: string }) => `${formatDate(p.start, 'short')} to ${formatDate(addIsoDays(p.endExclusive, -1), 'short')}`;
+  const [totalsQ, monthQ, yearQ] = useQueries({ queries: [tb, mb, yb].map((p) => (
+    { queryKey: ['month-snapshot-totals', s.propertyId, p.start, p.endExclusive], queryFn: () => fetchMonthlyTotals(s.propertyId, p.start, p.endExclusive), staleTime: 300_000 }
+  )) });
   const [curM, yearM] = useQueries({ queries: [
     { queryKey: ['metrics', s.propertyId, tb.start, tb.endExclusive], queryFn: () => fetchMetrics(s.propertyId, tb.start, tb.endExclusive), staleTime: 300_000 },
     { queryKey: ['metrics', s.propertyId, yb.start, yb.endExclusive], queryFn: () => fetchMetrics(s.propertyId, yb.start, yb.endExclusive), staleTime: 300_000 },
   ] });
-  if (totalsQ.isPending || curM?.isPending || yearM?.isPending) return <CardSkeleton />;
-  if (totalsQ.isError) return null; // a nicety on top of the slicer-driven charts; don't block the page on it
+  if (totalsQ?.isPending || monthQ?.isPending || yearQ?.isPending || curM?.isPending || yearM?.isPending) return <CardSkeleton />;
+  if (totalsQ?.isError || monthQ?.isError || yearQ?.isError) return null; // a nicety on top of the slicer-driven charts; don't block the page on it
 
-  const byMonth = new Map((totalsQ.data ?? []).map((m) => [m.month, m]));
-  const curIncome = (byMonth.get(thisMonth)?.incomeCents ?? 0) / 100;
-  const priorIncome = (byMonth.get(lastMonth)?.incomeCents ?? 0) / 100;
-  const yearIncome = (byMonth.get(lastYear)?.incomeCents ?? 0) / 100;
-  const hasYearData = byMonth.has(lastYear);
+  const income = (q: typeof totalsQ) => (q?.data ?? []).reduce((a, m) => a + m.incomeCents, 0) / 100;
+  const curIncome = income(totalsQ);
+  const priorIncome = income(monthQ);
+  const yearIncome = income(yearQ);
+  const hasYearData = (yearQ?.data ?? []).length > 0;
   const occCur = numOrNaN(curM?.data?.metrics.occupancy?.value);
   const occYear = numOrNaN(yearM?.data?.metrics.occupancy?.value);
   const adrCur = numOrNaN(curM?.data?.metrics.adr?.value);
@@ -136,13 +140,13 @@ function MonthSnapshot() {
 
   const changes: string[] = [];
   const incMoM = pctDelta(curIncome, priorIncome);
-  if (incMoM !== null) changes.push(`Income ${fmtDeltaPct(incMoM)} vs ${monthLabel(lastMonth)} (${formatPHP(priorIncome)} → ${formatPHP(curIncome)}).`);
-  if (incYoY !== null) changes.push(`Income ${fmtDeltaPct(incYoY)} vs ${monthLabel(lastYear)}.`);
+  if (incMoM !== null) changes.push(`Income ${fmtDeltaPct(incMoM)} vs ${days(mb)} (${formatPHP(priorIncome)} → ${formatPHP(curIncome)}).`);
+  if (incYoY !== null) changes.push(`Income ${fmtDeltaPct(incYoY)} vs the same days last year.`);
   if (occYoY !== null) changes.push(`Occupancy ${occYoY >= 0 ? '+' : ''}${occYoY.toFixed(0)} pts vs last year (${occYear.toFixed(0)}% → ${occCur.toFixed(0)}%).`);
   if (adrYoY !== null) changes.push(`ADR ${fmtDeltaPct(adrYoY)} vs last year.`);
 
   return (
-    <Section title={`${monthLabel(thisMonth)} vs ${monthLabel(lastYear)}`}>
+    <Section title={`${monthLabel(thisMonth)} vs ${monthLabel(lastYear)}, ${days(tb)}`}>
       <div className="grid gap-3 sm:grid-cols-3">
         <StatDelta label="Income" value={formatPHP(curIncome)} deltaLabel={incYoY !== null ? `${fmtDeltaPct(incYoY)} vs last year` : 'no data last year'} bad={incYoY !== null && incYoY < 0} />
         <StatDelta label="Occupancy" value={Number.isFinite(occCur) ? `${occCur.toFixed(0)}%` : 'Not available'} deltaLabel={occYoY !== null ? `${occYoY >= 0 ? '+' : ''}${occYoY.toFixed(0)} pts vs last year` : 'no data last year'} bad={occYoY !== null && occYoY < 0} />
@@ -192,12 +196,14 @@ function monthsIn(p: Period): Array<{ start: string; endExclusive: string; label
   const out = [];
   let y = Number(p.start.slice(0, 4));
   let m = Number(p.start.slice(5, 7));
+  const today = todayManila(); // the running month ends at the last completed night: nights still to come are not performance (A04)
   for (let i = 0; i < 36; i++) {
     const start = `${y}-${String(m).padStart(2, '0')}-01`;
     if (start >= p.endExclusive) break;
     const ny = m === 12 ? y + 1 : y;
     const nm = m === 12 ? 1 : m + 1;
-    out.push({ start, endExclusive: `${ny}-${String(nm).padStart(2, '0')}-01`, label: formatDate(start, 'short').replace(/^\d+ /, ''), month: start.slice(0, 7) });
+    const next = `${ny}-${String(nm).padStart(2, '0')}-01`;
+    out.push({ start, endExclusive: today > start && today < next ? today : next, label: formatDate(start, 'short').replace(/^\d+ /, ''), month: start.slice(0, 7) });
     y = ny; m = nm;
   }
   return out;
@@ -519,7 +525,7 @@ function ConsumptionEfficiency({ period, toggles }: { period: Period; toggles: T
   const data = months.map((m, i) => {
     const u = byMonth.get(m.month);
     const nights = numOrNaN(qs[i]?.data?.metrics.sold_nights?.value) || 0;
-    return { label: m.label, nights, complete: m.endExclusive <= today, kwhPerNight: u && nights > 0 ? Math.round((u.kwh / nights) * 10) / 10 : null, m3PerNight: u && nights > 0 ? Math.round((u.m3 / nights) * 100) / 100 : null };
+    return { label: m.label, nights, complete: m.month < today.slice(0, 7), kwhPerNight: u && nights > 0 ? Math.round((u.kwh / nights) * 10) / 10 : null, m3PerNight: u && nights > 0 ? Math.round((u.m3 / nights) * 100) / 100 : null };
   });
   const pending = uq.isPending || qs.some((q) => q.isPending);
   const withData = data.filter((d) => d.kwhPerNight !== null);
@@ -588,7 +594,7 @@ export default function InsightsPage() {
   const cmp = comparablePeriod(cur, ['ytd', 'prev-year', 'qtd', 'prev-quarter'].includes(state.period) ? 'year' : 'month');
   const toggles: Toggles = { pending: state.pending === '1', allReadings: state.all === '1' };
   // Charts need at least a year of months to read as a trend; a month-long slicer still shows the last twelve.
-  const chartPeriod: Period = cur.endExclusive > addIsoDays(cur.start, 300) ? cur : { ...cur, start: addIsoDays(cur.endExclusive, -365).slice(0, 7) + '-01', label: 'Last twelve months' };
+  const chartPeriod: Period = cur.endExclusive > addIsoDays(cur.start, 300) ? cur : { ...cur, start: twelveMonthsStart(cur.endExclusive), label: 'Last twelve months' };
   const now = useQuery({ queryKey: ['metrics', s.propertyId, cur.start, cur.endExclusive], queryFn: () => fetchMetrics(s.propertyId, cur.start, cur.endExclusive) });
   const prev = useQuery({ queryKey: ['metrics', s.propertyId, cmp.start, cmp.endExclusive], queryFn: () => fetchMetrics(s.propertyId, cmp.start, cmp.endExclusive) });
   const [token, setToken] = useState<string | null>(null);

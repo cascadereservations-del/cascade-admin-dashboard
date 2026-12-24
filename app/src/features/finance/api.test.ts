@@ -108,3 +108,24 @@ describe('hidePendingInquiryRows (SPEC-44: Inquiries is the one place to confirm
     expect(hidePendingInquiryRows(rows, new Set())).toHaveLength(4);
   });
 });
+
+describe('figures check: totals and payout matching', () => {
+  it('reads monthly totals to the last page, never only the first 1,000 rows', async () => {
+    const row = (d: string) => ({ transaction_date: d, txn_type: 'income', category: 'x', gross_amount: '1.00' });
+    const pages = [Array.from({ length: 1000 }, () => row('2026-11-02')), [row('2026-12-02'), row('2026-12-03')]];
+    let n = 0; const old = calls.result;
+    Object.defineProperty(calls, 'result', { configurable: true, get: () => ({ data: pages[n++] ?? [], error: null, count: 0 }) });
+    const { fetchMonthlyTotals } = await import('./api');
+    const out = await fetchMonthlyTotals('p', '2026-11-01');
+    Object.defineProperty(calls, 'result', { configurable: true, writable: true, value: old });
+    expect(out.map((m) => [m.month, m.incomeCents])).toEqual([['2026-11', 100000], ['2026-12', 200]]);
+  });
+  it('matches a payout to its stay by the link, or by the code of a row entered without an e-mail', async () => {
+    const { matchPayouts } = await import('./api');
+    const res = [{ id: 'r1', confirmation_code: 'HMA' }, { id: 'r2', confirmation_code: 'HMB' }, { id: 'r3', confirmation_code: 'HMC' }];
+    const pay = [{ id: 't1', reservation_id: 'r1', external_ref: '1a2b' }, { id: 't2', reservation_id: null, external_ref: 'synthetic-HMB' }, { id: 't3', reservation_id: 'gone', external_ref: '9f:HMZ' }];
+    const out = matchPayouts(res, pay);
+    expect(out.unmatchedReservations.map((r) => r.id)).toEqual(['r3']);
+    expect(out.unmatchedPayouts.map((r) => r.id)).toEqual(['t3']);
+  });
+});

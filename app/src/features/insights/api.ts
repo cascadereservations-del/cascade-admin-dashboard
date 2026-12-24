@@ -1,3 +1,4 @@
+import { manilaDate } from '@/lib/dates';
 import { supabase } from '@/lib/supabase';
 import { rpc, unwrapList } from '@/lib/rpc';
 import type { MetricResult } from '@/types/contracts';
@@ -23,12 +24,12 @@ export function isConsumptionReading(r: { electric_prev: string | number | null;
 }
 type ReadingRow = { recorded_at: string; electric_prev: string | null; water_prev: string | null; electric_delta: string | null; water_delta: string | null; meter_flag: string | null };
 export async function fetchUtilityMonths(propertyId: string, from: string, toExclusive?: string, include: (r: ReadingRow) => boolean = isConsumptionReading): Promise<UtilityMonth[]> {
-  let q = supabase.from('meter_readings').select('recorded_at, electric_prev, water_prev, electric_delta, water_delta, meter_flag').eq('property_id', propertyId).gte('recorded_at', from).order('recorded_at', { ascending: true });
-  if (toExclusive) q = q.lt('recorded_at', toExclusive);
+  let q = supabase.from('meter_readings').select('recorded_at, electric_prev, water_prev, electric_delta, water_delta, meter_flag').eq('property_id', propertyId).gte('recorded_at', `${from}T00:00:00+08:00`).order('recorded_at', { ascending: true });
+  if (toExclusive) q = q.lt('recorded_at', `${toExclusive}T00:00:00+08:00`);
   const res = unwrapList<ReadingRow>(await q.range(0, 999));
   const byMonth = new Map<string, UtilityMonth>();
   for (const r of res.rows) {
-    const month = r.recorded_at.slice(0, 7);
+    const month = manilaDate(r.recorded_at).slice(0, 7); // a reading before 8 AM on the 1st is this month's
     const t = byMonth.get(month) ?? { month, kwh: 0, m3: 0, readings: 0, excluded: 0 };
     if (include(r)) {
       t.kwh += Number(r.electric_delta ?? 0);
