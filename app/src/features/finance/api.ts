@@ -88,10 +88,18 @@ export async function fetchLedgerBook(propertyId: string, f: { from?: string; to
 // totals/position stay ledger-accurate; only the monthly trend chart uses it
 // to keep a one-time catch-up entry (D-113) from dwarfing real monthly activity.
 export type MonthTotal = { month: string; incomeCents: number; expenseCents: number; drawingCents: number; unaccountedCents: number; count: number };
+const PAGE = 1000;
 export async function fetchMonthlyTotals(propertyId: string, fromMonth: string, toMonthExclusive?: string): Promise<MonthTotal[]> {
-  let q = supabase.from('transactions').select('transaction_date, txn_type, category, gross_amount').eq('property_id', propertyId).eq('status', 'confirmed').not('source', 'in', NOT_MIRROR).gte('transaction_date', fromMonth).order('transaction_date', { ascending: true });
-  if (toMonthExclusive) q = q.lt('transaction_date', toMonthExclusive);
-  const res = unwrapList<Pick<Txn, 'transaction_date' | 'txn_type' | 'category' | 'gross_amount'>>(await q.range(0, 4999));
+  type Row = Pick<Txn, 'transaction_date' | 'txn_type' | 'category' | 'gross_amount'>;
+  const res = { rows: [] as Row[] };
+  // The server hands out at most 1,000 rows a call: read on until a page is short, so the newest money is never left out.
+  for (let at = 0, page = PAGE; page === PAGE; at += PAGE) {
+    let q = supabase.from('transactions').select('transaction_date, txn_type, category, gross_amount').eq('property_id', propertyId).eq('status', 'confirmed').not('source', 'in', NOT_MIRROR).gte('transaction_date', fromMonth).order('transaction_date', { ascending: true }).order('id', { ascending: true });
+    if (toMonthExclusive) q = q.lt('transaction_date', toMonthExclusive);
+    const got = unwrapList<Row>(await q.range(at, at + PAGE - 1)).rows;
+    res.rows.push(...got);
+    page = got.length;
+  }
   const byMonth = new Map<string, MonthTotal>();
   for (const r of res.rows) {
     const month = r.transaction_date.slice(0, 7);
@@ -138,10 +146,24 @@ export function hidePendingInquiryRows<T extends { source: string; booking_id: s
 // P21 workbench: fetch the raw rows the two legacy views disagree over. The
 // page labels every figure as a client-side comparison of fetched rows, not an
 // authoritative total; the authoritative totals live in get_hospitality_metrics_v1.
+type ReconRow = Record<string, string | null>;
+// A payout row keeps the e-mail's id in external_ref (or synthetic-<code> when it
+// was entered without one), never the bare booking code; reservation_id is the link.
+export function matchPayouts(reservations: ReconRow[], payouts: ReconRow[], all: ReconRow[] = reservations) {
+  const code = (t: ReconRow) => (t.external_ref ?? '').replace(/^synthetic-/, '').replace(/^.*:/, '');
+  const paidIds = new Set(payouts.map((t) => t.reservation_id).filter(Boolean));
+  const paidCodes = new Set(payouts.map(code).filter(Boolean));
+  const ids = new Set(all.map((r) => r.id));
+  const codes = new Set(all.map((r) => r.confirmation_code).filter(Boolean));
+  return {
+    unmatchedReservations: reservations.filter((r) => !paidIds.has(r.id ?? '') && !paidCodes.has(r.confirmation_code ?? '')),
+    unmatchedPayouts: payouts.filter((t) => !ids.has(t.reservation_id) && !codes.has(code(t))),
+  };
+}
 export async function fetchReconciliationRows(propertyId: string, start: string, endExclusive: string) {
   const [res, txn] = await Promise.all([
     supabase.from('airbnb_reservations').select('id, confirmation_code, guest_name, status, checkin_date, checkout_date, host_payout, guest_paid, host_service_fee, payout_date, payout_amount').eq('property_id', propertyId).in('status', ['confirmed', 'completed']).order('checkout_date'),
-    supabase.from('transactions').select('id, transaction_date, txn_type, source, status, category, gross_amount, external_ref, booking_id, income_stage').eq('property_id', propertyId).eq('txn_type', 'income').gte('transaction_date', start).lt('transaction_date', endExclusive).order('transaction_date'),
+    supabase.from('transactions').select('id, transaction_date, txn_type, source, status, category, gross_amount, external_ref, booking_id, reservation_id, income_stage').eq('property_id', propertyId).eq('txn_type', 'income').gte('transaction_date', start).lt('transaction_date', endExclusive).order('transaction_date'),
   ]);
   return { reservations: unwrapList<Record<string, string | null>>(res).rows, income: unwrapList<Record<string, string | null>>(txn).rows };
 }

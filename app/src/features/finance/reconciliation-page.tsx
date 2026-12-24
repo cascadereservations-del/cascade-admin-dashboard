@@ -7,7 +7,7 @@ import { PageHeader, Section } from '@/components/data/page-header';
 import { QueryState } from '@/components/data/query-state';
 import { StatusBadge } from '@/components/data/status-badge';
 import { Input } from '@/components/ui/input';
-import { fetchReconciliationRows } from './api';
+import { fetchReconciliationRows, matchPayouts } from './api';
 import { fetchMetrics } from '@/features/insights/api';
 
 // P21 source reconciliation workbench for A01/A02/A06. The two legacy bases
@@ -40,10 +40,7 @@ export default function ReconciliationPage() {
           const payoutSum = addDecimal(...payouts.map((t) => t.gross_amount));
           const direct = d.income.filter((t) => t.status === 'confirmed' && !['airbnb', 'airbnb_email', 'airbnb_payout_email'].includes(t.source ?? ''));
           const directSum = addDecimal(...direct.map((t) => t.gross_amount));
-          const byCode = new Map(payouts.map((t) => [t.external_ref ?? '', t]));
-          const unmatchedRes = legacy.filter((r) => !byCode.has(r.confirmation_code ?? ''));
-          const resCodes = new Set(legacy.map((r) => r.confirmation_code));
-          const unmatchedPayouts = payouts.filter((t) => !resCodes.has(t.external_ref ?? ''));
+          const { unmatchedReservations: unmatchedRes, unmatchedPayouts } = matchPayouts(legacy, payouts, d.reservations);
           const noPayoutDate = d.reservations.filter((r) => !r.payout_date && inWindow(r.checkout_date ?? null));
           const cash = metrics.data?.metrics.cash_received;
           return (
